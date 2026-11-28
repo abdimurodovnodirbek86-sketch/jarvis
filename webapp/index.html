@@ -58,7 +58,7 @@ nav button i{display:block;font-style:normal;font-size:19px}nav button.on{color:
 <section id="system">
  <div class="card"><h3>AI DVIGATEL</h3><select id="md"></select><input id="ky" type="password" placeholder="OpenRouter API kaliti (sk-or-...)"><div id="ks" style="font-size:12px"></div>
   <button id="sv" style="width:100%">Saqlash</button></div>
- <div class="card"><h3>OVOZ (TTS)</h3><label><input id="tts" type="checkbox" checked style="width:auto"> Javobni ovozli o'qish</label></div>
+ <div class="card"><h3>OVOZ (TTS)</h3><button id="tts" class="gold" style="width:100%"></button></div>
 </section>
 </main>
 <nav id="nav"></nav>
@@ -93,18 +93,30 @@ let ac=null;
 const msg=(c,t)=>{const d=document.createElement('div');d.className='m '+c;d.textContent=t;$('chat').appendChild(d);$('chat').scrollTop=1e9;return d};
 async function send(text,sys,out){if(!text.trim())return;hap();msg('u',text);mode='think';let ans='';
  try{ans=(await J('/api/chat',{text,system:sys||''})).answer}catch(e){ans='⚠ '+e.message}
- mode='idle';msg('a',ans);if(out)out.textContent=ans;if(!ans.startsWith('⚠')&&$('tts').checked)speak(ans);return ans}
+ mode='idle';msg('a',ans);if(out)out.textContent=ans;if(!ans.startsWith('⚠')&&ttsOn)speak(ans);return ans}
 </script>
 <script>
 async function speak(t){try{const b=await(await api('/api/tts',{text:t})).blob(),au=new Audio(URL.createObjectURL(b));
  const s=(ac=ac||new (window.AudioContext||window.webkitAudioContext)()).createMediaElementSource(au);an=ac.createAnalyser();an.fftSize=128;arr=new Uint8Array(an.frequencyBinCount);s.connect(an);an.connect(ac.destination);
- mode='talk';au.onended=()=>{an=null;mode='idle';tgt=0};await ac.resume();au.play()}catch(e){an=null;mode='idle'}}
+ mode='talk';au.onended=()=>{an=null;mode='idle';tgt=0};await ac.resume();au.play()}catch(e){an=null;mode='idle';try{const s=new SpeechSynthesisUtterance(t);s.lang='uz-UZ';speechSynthesis.speak(s)}catch(_){}}}
+let ttsOn=true;try{ttsOn=localStorage.getItem('tts')!=='0'}catch(e){}
+const tl=()=>$('tts').textContent=ttsOn?'🔊 Ovozli javob: YOQILGAN':'🔇 Ovozli javob: O\'CHIRILGAN';tl();
+$('tts').onclick=()=>{ttsOn=!ttsOn;try{localStorage.setItem('tts',ttsOn?'1':'0')}catch(e){}tl();hap();if(ttsOn)speak('Ovoz yoqildi')};
 $('go').onclick=()=>{const v=$('in').value;$('in').value='';send(v)};$('in').onkeydown=e=>{if(e.key=='Enter')$('go').onclick()};
-/* ovoz (STT: brauzer SpeechRecognition) */
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null;
-$('mic').onclick=()=>{hap('medium');if(!SR){msg('a','⚠ Bu qurilmada ovozli kiritish yo\'q. Matn yozing.');return}
- if(rec){rec.stop();return}rec=new SR();rec.lang='uz-UZ';mode='listen';tgt=.5;
- rec.onresult=e=>{const t=e.results[0][0].transcript;send(t)};rec.onend=()=>{rec=null;if(mode=='listen')mode='idle';tgt=0};rec.onerror=()=>{msg('a','⚠ Mikrofon ruxsati yoki tarmoq xatosi')};rec.start()};
+/* ovoz kiritish: yozib olib serverga yuboramiz (bosing: yozish, yana bosing: to'xtatish) */
+let mr=null,ch=[],ms=null;
+$('mic').onclick=async()=>{hap('medium');if(mr){mr.stop();return}
+ try{ms=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){msg('a','⚠ Mikrofon ruxsati berilmadi');return}
+ ac=ac||new(window.AudioContext||window.webkitAudioContext)();try{await ac.resume()}catch(e){}
+ an=ac.createAnalyser();an.fftSize=128;arr=new Uint8Array(an.frequencyBinCount);ac.createMediaStreamSource(ms).connect(an);
+ mr=new MediaRecorder(ms);ch=[];mode='listen';$('mic').textContent='⏹';
+ mr.ondataavailable=e=>ch.push(e.data);
+ mr.onstop=async()=>{ms.getTracks().forEach(t=>t.stop());an=null;mr=null;$('mic').textContent='🎙';mode='think';
+  try{const r=await fetch('/api/stt',{method:'POST',headers:{'X-Init':T.initData},body:new Blob(ch,{type:(ch[0]&&ch[0].type)||'audio/webm'})});
+   if(!r.ok){let d='';try{d=(await r.json()).detail}catch(e){}throw new Error(d||r.status)}
+   const t=(await r.json()).text||'';if(!t.trim()){mode='idle';msg('a','⚠ Ovoz eshitilmadi');return}send(t)}
+  catch(e){mode='idle';msg('a','⚠ '+e.message)}};
+ mr.start();setTimeout(()=>{if(mr&&mr.state=='recording')mr.stop()},30000)};
 /* AGENTS */
 const AG={'📅 Kunlik reja':'Quyidagi vazifalar asosida bugun uchun soatlarga bo\'lingan aniq reja tuz:','🔎 Tadqiq':'Quyidagi mavzu bo\'yicha asosiy faktlar va muhim nuqtalarni tushuntir:','🎬 YouTube ssenariy':'Quyidagi mavzuga qiziqarli YouTube video ssenariysi yoz (hook, asosiy qism, CTA, sarlavha va teglar bilan):','📣 Telegram post':'Quyidagi mavzuga Telegram kanal uchun jozibali post yoz (emoji va heshteglar bilan):'};
 Object.keys(AG).forEach(k=>{const b=document.createElement('button');b.textContent=k;b.onclick=async()=>{const v=$('agt').value;if(!v)return;$('ao').textContent='⏳ ...';hap();await send(AG[k]+'\n'+v,'',$('ao'))};$('ag').appendChild(b)});
