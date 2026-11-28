@@ -29,6 +29,8 @@ STT_URL, STT_KEY, STT_MODEL = E("STT_URL", ""), E("STT_KEY", ""), E("STT_MODEL",
 FREE, IOT = int(E("FREE_CREDITS", "20")), json.loads(E("IOT_WEBHOOKS", "{}") or "{}")
 MODELS = ["openrouter/auto", "anthropic/claude-sonnet-4.5", "openai/gpt-4o-mini",
           "google/gemini-2.0-flash-001", "meta-llama/llama-3.3-70b-instruct:free"]
+if E("DEFAULT_MODEL") and E("DEFAULT_MODEL") not in MODELS: MODELS.insert(0, E("DEFAULT_MODEL"))
+LLM_BASE = E("LLM_URL", "https://openrouter.ai/api/v1").rstrip("/")  # istalgan OpenAI-mos xizmat (GitHub Models, Gemini, OpenRouter...)
 SYSTEM = ("Sen J.A.R.V.I.S., foydalanuvchining shaxsiy AI yordamchisisan. O'zbek tilida (lotin) "
           "qisqa, aniq va do'stona javob ber; foydalanuvchi boshqa tilda yozsa, o'sha tilda.")
 
@@ -68,16 +70,16 @@ async def log(msg):
 
 
 async def llm(messages):
-    key, model = kv("or_key", E("OPENROUTER_API_KEY", "")), kv("model", E("DEFAULT_MODEL", MODELS[0]))
+    key, model = kv("or_key", E("LLM_KEY") or E("OPENROUTER_API_KEY", "")), kv("model", E("DEFAULT_MODEL", MODELS[0]))
     async with httpx.AsyncClient(timeout=90) as c:
         if key:
             try:
-                r = await c.post("https://openrouter.ai/api/v1/chat/completions",
+                r = await c.post(LLM_BASE + "/chat/completions",
                                  headers={"Authorization": "Bearer " + key},
                                  json={"model": model, "messages": messages})
                 return r.json()["choices"][0]["message"]["content"].strip()
             except Exception as e:
-                await log("OpenRouter xato, bepul zaxiraga o'tildi: %s" % type(e).__name__)
+                await log("AI xizmati xato (kalit/model nomini tekshiring), bepul zaxiraga o'tildi: %s" % type(e).__name__)
         async with LLM_LOCK:  # kalitsiz bepul zaxira (1 javob / 45 soniya limiti bor)
             for _ in range(3):
                 r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai", "messages": messages})
@@ -271,7 +273,7 @@ async def state(u=Depends(auth)):
     r = user(u)
     return {"name": u.get("first_name"), "credits": r["credits"], "owner": u["id"] == OWNER,
             "pro": max(0, int((r["pro_until"] - time.time()) / 86400)), "models": MODELS,
-            "model": kv("model", MODELS[0]), "has_key": bool(kv("or_key", E("OPENROUTER_API_KEY", ""))),
+            "model": kv("model", E("DEFAULT_MODEL", MODELS[0])), "has_key": bool(kv("or_key", E("LLM_KEY") or E("OPENROUTER_API_KEY", ""))),
             "iot": list(IOT), "price": PRICE, "logs": list(logs)}
 
 
