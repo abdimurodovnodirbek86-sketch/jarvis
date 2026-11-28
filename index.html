@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>J.A.R.V.I.S.</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#050811;--c:#00F0FF;--b:#0066FF;--g:#FFD700;--gl:rgba(10,24,48,.55)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:#cfefff;font:14px/1.4 system-ui,sans-serif;overflow:hidden}
+body:before{content:"";position:fixed;inset:0;background:radial-gradient(circle at 50% 20%,#0a2a55 0,transparent 60%),repeating-linear-gradient(0deg,transparent 0 3px,rgba(0,240,255,.035) 3px 4px);pointer-events:none}
+body:after{content:"";position:fixed;left:0;right:0;height:80px;background:linear-gradient(transparent,rgba(0,240,255,.12),transparent);animation:scan 5s linear infinite;pointer-events:none}
+@keyframes scan{from{top:-80px}to{top:100%}}
+header{padding:calc(env(safe-area-inset-top) + 10px) 16px 6px;display:flex;justify-content:space-between;letter-spacing:.3em;font-size:12px;color:var(--c);text-shadow:0 0 8px var(--c)}
+header b{color:var(--g)}
+main{position:absolute;top:44px;bottom:calc(76px + env(safe-area-inset-bottom));left:0;right:0;overflow-y:auto;padding:8px 14px}
+section{display:none;animation:in .35s}section.on{display:block}
+@keyframes in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.card{background:var(--gl);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(0,240,255,.25);border-radius:16px;padding:12px;margin:10px 0;box-shadow:0 0 18px rgba(0,102,255,.18),inset 0 0 12px rgba(0,240,255,.05)}
+h3{margin:0 0 8px;font-size:11px;letter-spacing:.25em;color:var(--g)}
+canvas{width:100%;height:230px;display:block}
+button,select,input,textarea{font:inherit;color:#e8fbff;background:rgba(0,40,80,.5);border:1px solid rgba(0,240,255,.35);border-radius:12px;padding:10px;outline:0}
+button{color:var(--c);text-shadow:0 0 6px var(--c)}button:active{background:rgba(0,240,255,.25)}
+input,textarea,select{width:100%;margin:4px 0}
+.row{display:flex;gap:8px}.row>*{flex:1}.row .sm{flex:0 0 52px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#chat{max-height:34vh;overflow-y:auto}.m{margin:6px 0;padding:8px 10px;border-radius:12px;white-space:pre-wrap}
+.u{background:rgba(0,102,255,.3);margin-left:20%}.a{background:rgba(0,240,255,.1);border:1px solid rgba(0,240,255,.2);margin-right:10%}
+#log,pre{font:11px/1.5 ui-monospace,monospace;color:#6fdcff;max-height:90px;overflow-y:auto;white-space:pre-wrap;margin:0}
+nav{position:fixed;left:10px;right:10px;bottom:calc(8px + env(safe-area-inset-bottom));height:60px;display:flex;background:rgba(8,20,44,.7);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid rgba(0,240,255,.35);border-radius:22px;box-shadow:0 0 24px rgba(0,102,255,.35)}
+nav button{flex:1;border:0;background:none;font-size:9px;letter-spacing:.12em;color:#5a7a96;text-shadow:none;border-radius:22px}
+nav button i{display:block;font-style:normal;font-size:19px}nav button.on{color:var(--c);text-shadow:0 0 8px var(--c)}
+.gold{color:var(--g);border-color:rgba(255,215,0,.5);text-shadow:0 0 6px var(--g)}
+</style></head><body>
+<header><span>J.A.R.V.I.S.</span><b id="hud">ONLINE</b></header>
+<main>
+<section id="core" class="on">
+ <div class="card"><canvas id="rc"></canvas></div>
+ <div class="card"><div id="chat"></div>
+  <div class="row"><input id="in" placeholder="Buyruq bering..." enterkeyhint="send"><button id="mic" class="sm">🎙</button><button id="go" class="sm">➤</button></div></div>
+ <div class="card"><h3>TIZIM LOGLARI</h3><div id="log"></div></div>
+</section>
+<section id="agents">
+ <div class="card"><h3>KOTIB &amp; SMM</h3><div class="grid" id="ag"></div>
+  <textarea id="agt" rows="3" placeholder="Mavzu yoki matn (masalan: Tiles Hop kanali uchun video g'oyasi)"></textarea></div>
+ <div class="card"><h3>ESLATMA</h3><div class="row"><input id="rm" type="number" placeholder="Daqiqa"><input id="rt" placeholder="Matn" style="flex:2"></div><button id="rb" style="width:100%">Qo'yish</button></div>
+ <div class="card"><h3>NATIJA</h3><pre id="ao" style="max-height:40vh">-</pre></div>
+</section>
+<section id="remote">
+ <div class="card"><h3>TIZIM HOLATI</h3><pre id="so">-</pre><button id="sb" style="width:100%;margin-top:8px">Yangilash</button></div>
+ <div class="card"><h3>BUYRUQ (Termux / server)</h3><input id="sh" placeholder="uname -a"><button id="sg" style="width:100%">Yuborish</button><pre id="sout" style="max-height:30vh"></pre></div>
+ <div class="card"><h3>SMART HOME / ESP32</h3><div class="grid" id="iot"></div></div>
+</section>
+<section id="pro">
+ <div class="card"><h3>HISOB</h3><div id="bal" style="font-size:18px;color:var(--g)">-</div><button id="buy" class="gold" style="width:100%;margin-top:8px">⭐ PRO sotib olish (Telegram Stars)</button></div>
+ <div class="card" id="adm" style="display:none"><h3>ADMIN</h3><pre id="ul" style="max-height:30vh"></pre>
+  <div class="row"><input id="gi" type="number" placeholder="ID"><input id="gc" type="number" placeholder="Kredit"><input id="gd" type="number" placeholder="PRO kun"></div><button id="gb" style="width:100%">Berish</button></div>
+</section>
+<section id="system">
+ <div class="card"><h3>AI DVIGATEL</h3><select id="md"></select><input id="ky" type="password" placeholder="OpenRouter API kaliti (sk-or-...)"><div id="ks" style="font-size:12px"></div>
+  <button id="sv" style="width:100%">Saqlash</button></div>
+ <div class="card"><h3>OVOZ (TTS)</h3><label><input id="tts" type="checkbox" checked style="width:auto"> Javobni ovozli o'qish</label></div>
+</section>
+</main>
+<nav id="nav"></nav>
+<script>
+const T=window.Telegram.WebApp;T.ready();T.expand();try{T.setHeaderColor('#050811');T.setBackgroundColor('#050811')}catch(e){}
+const $=i=>document.getElementById(i),hap=(t='light')=>{try{T.HapticFeedback.impactOccurred(t)}catch(e){}};
+async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-Init':T.initData},body:b?JSON.stringify(b):undefined});
+ if(!r.ok){let d='';try{d=(await r.json()).detail}catch(e){}throw new Error(d||r.status)}return r}
+const J=async(p,b)=>(await api(p,b)).json();
+/* navigatsiya */
+const tabs=[['core','◉','CORE'],['agents','✦','AGENTS'],['remote','⌁','REMOTE'],['pro','★','PRO'],['system','⚙','SYSTEM']];
+tabs.forEach(([id,ic,nm],i)=>{const b=document.createElement('button');b.innerHTML=`<i>${ic}</i>${nm}`;if(!i)b.className='on';
+ b.onclick=()=>{hap('medium');document.querySelectorAll('section,nav button').forEach(e=>e.classList.remove('on'));$(id).classList.add('on');b.classList.add('on')};$('nav').appendChild(b)});
+/* Arc Reactor */
+const cv=$('rc'),cx=cv.getContext('2d');let lvl=0,tgt=0,mode='idle',an=null,arr=null,t=0;
+function fit(){const r=devicePixelRatio||1;cv.width=cv.clientWidth*r;cv.height=cv.clientHeight*r;cx.setTransform(r,0,0,r,0,0)}addEventListener('resize',fit);fit();
+cv.onclick=()=>{hap('heavy');tgt=1;setTimeout(()=>tgt=0,500)};
+function draw(){const w=cv.clientWidth,h=cv.clientHeight,x=w/2,y=h/2,R=Math.min(w,h)*.3;t+=.016;cx.clearRect(0,0,w,h);
+ if(an){an.getByteFrequencyData(arr);let s=0;for(let i=0;i<arr.length;i++)s+=arr[i];tgt=Math.min(1,s/arr.length/110)}
+ else if(mode=='think')tgt=.35+.25*Math.sin(t*6);
+ lvl+=(tgt-lvl)*.15;
+ const g=cx.createRadialGradient(x,y,0,x,y,R*1.9);g.addColorStop(0,`rgba(0,240,255,${.35+lvl*.4})`);g.addColorStop(.5,'rgba(0,102,255,.15)');g.addColorStop(1,'transparent');cx.fillStyle=g;cx.fillRect(0,0,w,h);
+ cx.lineCap='round';
+ for(let i=0;i<72;i++){const a=i/72*6.283+t*.3,n=Math.abs(Math.sin(i*1.7+t*4)),l=6+lvl*R*.55*(.4+n);cx.strokeStyle=i%6?'#00F0FF':'#FFD700';cx.globalAlpha=.8;cx.lineWidth=2;cx.beginPath();cx.moveTo(x+Math.cos(a)*(R*1.15),y+Math.sin(a)*(R*1.15));cx.lineTo(x+Math.cos(a)*(R*1.15+l),y+Math.sin(a)*(R*1.15+l));cx.stroke()}
+ cx.globalAlpha=1;
+ [[R*1.05,t,[40,14],'#0066FF',3],[R*.85,-t*1.4,[6,10],'#00F0FF',2],[R*.62,t*2,[30,8],'#FFD700',2]].forEach(([r,rot,d,c,lw])=>{cx.save();cx.translate(x,y);cx.rotate(rot);cx.setLineDash(d);cx.strokeStyle=c;cx.lineWidth=lw;cx.shadowColor=c;cx.shadowBlur=12;cx.beginPath();cx.arc(0,0,r,0,6.283);cx.stroke();cx.restore()});
+ cx.save();cx.translate(x,y);cx.shadowColor='#00F0FF';cx.shadowBlur=25+lvl*40;cx.fillStyle=`rgba(180,255,255,${.7+lvl*.3})`;cx.beginPath();
+ for(let i=0;i<3;i++){const a=i*2.094+t;cx.moveTo(0,0);cx.arc(0,0,R*.42*(1+lvl*.25),a,a+1.0)}cx.fill();cx.beginPath();cx.arc(0,0,R*.16*(1+lvl*.5),0,6.283);cx.fillStyle='#fff';cx.fill();cx.restore();
+ $('hud').textContent={idle:'ONLINE',think:'THINKING',talk:'SPEAKING',listen:'LISTENING'}[mode];requestAnimationFrame(draw)}draw();
+let ac=null;
+/* chat */
+const msg=(c,t)=>{const d=document.createElement('div');d.className='m '+c;d.textContent=t;$('chat').appendChild(d);$('chat').scrollTop=1e9;return d};
+async function send(text,sys,out){if(!text.trim())return;hap();msg('u',text);mode='think';let ans='';
+ try{ans=(await J('/api/chat',{text,system:sys||''})).answer}catch(e){ans='⚠ '+e.message}
+ mode='idle';msg('a',ans);if(out)out.textContent=ans;if(!ans.startsWith('⚠')&&$('tts').checked)speak(ans);return ans}
+</script>
+<script>
+async function speak(t){try{const b=await(await api('/api/tts',{text:t})).blob(),au=new Audio(URL.createObjectURL(b));
+ const s=(ac=ac||new (window.AudioContext||window.webkitAudioContext)()).createMediaElementSource(au);an=ac.createAnalyser();an.fftSize=128;arr=new Uint8Array(an.frequencyBinCount);s.connect(an);an.connect(ac.destination);
+ mode='talk';au.onended=()=>{an=null;mode='idle';tgt=0};await ac.resume();au.play()}catch(e){an=null;mode='idle'}}
+$('go').onclick=()=>{const v=$('in').value;$('in').value='';send(v)};$('in').onkeydown=e=>{if(e.key=='Enter')$('go').onclick()};
+/* ovoz (STT: brauzer SpeechRecognition) */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;let rec=null;
+$('mic').onclick=()=>{hap('medium');if(!SR){msg('a','⚠ Bu qurilmada ovozli kiritish yo\'q. Matn yozing.');return}
+ if(rec){rec.stop();return}rec=new SR();rec.lang='uz-UZ';mode='listen';tgt=.5;
+ rec.onresult=e=>{const t=e.results[0][0].transcript;send(t)};rec.onend=()=>{rec=null;if(mode=='listen')mode='idle';tgt=0};rec.onerror=()=>{msg('a','⚠ Mikrofon ruxsati yoki tarmoq xatosi')};rec.start()};
+/* AGENTS */
+const AG={'📅 Kunlik reja':'Quyidagi vazifalar asosida bugun uchun soatlarga bo\'lingan aniq reja tuz:','🔎 Tadqiq':'Quyidagi mavzu bo\'yicha asosiy faktlar va muhim nuqtalarni tushuntir:','🎬 YouTube ssenariy':'Quyidagi mavzuga qiziqarli YouTube video ssenariysi yoz (hook, asosiy qism, CTA, sarlavha va teglar bilan):','📣 Telegram post':'Quyidagi mavzuga Telegram kanal uchun jozibali post yoz (emoji va heshteglar bilan):'};
+Object.keys(AG).forEach(k=>{const b=document.createElement('button');b.textContent=k;b.onclick=async()=>{const v=$('agt').value;if(!v)return;$('ao').textContent='⏳ ...';hap();await send(AG[k]+'\n'+v,'',$('ao'))};$('ag').appendChild(b)});
+$('rb').onclick=async()=>{try{await J('/api/remind',{minutes:+$('rm').value,text:$('rt').value});T.showAlert('Eslatma qo\'yildi')}catch(e){T.showAlert(e.message)}};
+/* REMOTE */
+async function sys(){try{$('so').textContent=JSON.stringify(await J('/api/sys'),null,1)}catch(e){$('so').textContent=e.message}}$('sb').onclick=sys;
+$('sg').onclick=()=>T.showConfirm('Buyruq qurilmangizda bajariladi. Davom etasizmi?',async ok=>{if(!ok)return;try{$('sout').textContent=(await J('/api/shell',{cmd:$('sh').value})).out}catch(e){$('sout').textContent=e.message}});
+/* PRO */
+$('buy').onclick=async()=>{try{const l=(await J('/api/invoice',{})).link;T.openInvoice(l,s=>{if(s=='paid')init()})}catch(e){T.showAlert(e.message)}};
+$('gb').onclick=async()=>{await J('/api/admin/grant',{id:+$('gi').value,credits:+$('gc').value||0,pro_days:+$('gd').value||0});users()};
+async function users(){$('ul').textContent=(await J('/api/admin/users')).map(u=>`${u.id} ${u.name} kr:${u.credits} pro:${u.pro_until>Date.now()/1e3?'ha':'-'}`).join('\n')}
+/* SYSTEM */
+$('sv').onclick=async()=>{try{await J('/api/settings',{key:$('ky').value,model:$('md').value});$('ky').value='';T.showAlert('Saqlandi');init()}catch(e){T.showAlert(e.message)}};
+/* boshlash */
+async function init(){try{const s=await J('/api/state');$('bal').textContent=`${s.name} | Kredit: ${s.credits} | PRO: ${s.pro} kun`;$('buy').textContent=`⭐ PRO sotib olish (${s.price} Stars / 30 kun)`;
+ $('md').innerHTML=s.models.map(m=>`<option ${m==s.model?'selected':''}>${m}</option>`).join('');$('ks').textContent=s.has_key?'✅ OpenRouter kaliti ulangan':'⚠ Kalit yo\'q, bepul zaxira ishlaydi (sekin)';
+ $('log').textContent=s.logs.join('\n');$('iot').innerHTML='';s.iot.forEach(n=>{const b=document.createElement('button');b.textContent=n;b.onclick=async()=>{hap('heavy');try{await J('/api/iot',{name:n});T.showAlert(n+': OK')}catch(e){T.showAlert(e.message)}};$('iot').appendChild(b)});
+ if(s.owner){$('adm').style.display='block';users()}}catch(e){$('bal').textContent='⚠ '+e.message}}
+init();
+try{const w=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host+'/ws');w.onmessage=e=>{$('log').textContent+='\n'+e.data;$('log').scrollTop=1e9};setInterval(()=>{try{w.send('p')}catch(e){}},25000)}catch(e){}
+</script></body></html>
