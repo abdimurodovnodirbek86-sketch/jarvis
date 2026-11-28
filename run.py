@@ -1,12 +1,12 @@
-import asyncio, hashlib, hmac, json, os, shutil, sqlite3, tempfile, time
+import asyncio, base64, hashlib, hmac, json, os, shutil, sqlite3, subprocess, time
 from collections import deque
 from contextlib import asynccontextmanager
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote
 
 import httpx, uvicorn
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
-from aiogram.types import (InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice,
+from aiogram.types import (BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice,
                            Message, PreCheckoutQuery, Update, WebAppInfo)
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
@@ -25,6 +25,7 @@ WEBAPP_URL = E("WEBAPP_URL", "") or E("RENDER_EXTERNAL_URL", "")  # Render URL n
 PORT = int(E("PORT", "8000"))
 HOOK = hashlib.sha256(TOKEN.encode()).hexdigest()[:40]
 VOICE, PRICE = E("TTS_VOICE", "uz-UZ-SardorNeural"), int(E("STARS_PRICE", "150"))
+STT_URL, STT_KEY, STT_MODEL = E("STT_URL", ""), E("STT_KEY", ""), E("STT_MODEL", "whisper-large-v3")
 FREE, IOT = int(E("FREE_CREDITS", "20")), json.loads(E("IOT_WEBHOOKS", "{}") or "{}")
 MODELS = ["openrouter/auto", "anthropic/claude-sonnet-4.5", "openai/gpt-4o-mini",
           "google/gemini-2.0-flash-001", "meta-llama/llama-3.3-70b-instruct:free"]
@@ -55,7 +56,7 @@ def user(u):
 
 bot = Bot(TOKEN) if TOKEN else None
 dp = Dispatcher()
-logs, clients = deque(maxlen=60), set()
+logs, clients, LLM_LOCK = deque(maxlen=60), set(), asyncio.Lock()
 
 
 async def log(msg):
@@ -77,12 +78,60 @@ async def llm(messages):
                 return r.json()["choices"][0]["message"]["content"].strip()
             except Exception as e:
                 await log("OpenRouter xato, bepul zaxiraga o'tildi: %s" % type(e).__name__)
-        for _ in range(3):  # kalitsiz bepul zaxira (1 javob / 45 soniya limiti bor)
-            r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai", "messages": messages})
+        async with LLM_LOCK:  # kalitsiz bepul zaxira (1 javob / 45 soniya limiti bor)
+            for _ in range(3):
+                r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai", "messages": messages})
+                d = r.json()
+                if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
+                await asyncio.sleep(46)
+    raise HTTPException(502, "AI hozir javob bermayapti")
+
+
+async def speak(text):
+    """Matn -> mp3. 1) Edge-TTS (uz-UZ ovozi), 2) Pollinations zaxira."""
+    text = text[:1200]
+    try:
+        import edge_tts
+        out = b""
+        async for ch in edge_tts.Communicate(text, VOICE).stream():
+            if ch["type"] == "audio": out += ch["data"]
+        if out: return out
+    except Exception as e:
+        await log("Edge-TTS xato: %s" % type(e).__name__)
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.get("https://text.pollinations.ai/" + quote(text), params={"model": "openai-audio", "voice": "nova"})
+        if r.status_code == 200 and r.headers.get("content-type", "").startswith("audio"): return r.content
+    raise HTTPException(503, "Ovoz sintezi ishlamadi")
+
+
+def to_wav(data):
+    import imageio_ffmpeg
+    p = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", "pipe:0",
+                        "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"],
+                       input=data, capture_output=True, timeout=60)
+    if p.returncode or not p.stdout: raise RuntimeError("audio o'girilmadi")
+    return p.stdout
+
+
+async def stt(data):
+    """Ovoz -> matn. STT_URL berilsa (Groq/OpenAI/...) o'sha, bo'lmasa Pollinations (kalitsiz)."""
+    wav = await asyncio.to_thread(to_wav, data)
+    async with httpx.AsyncClient(timeout=90) as c:
+        try:
+            if STT_URL:
+                r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY},
+                                 data={"model": STT_MODEL, "language": "uz"}, files={"file": ("a.wav", wav, "audio/wav")})
+                return r.json()["text"].strip()
+            r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai-audio", "messages": [{
+                "role": "user", "content": [
+                    {"type": "text", "text": "Transcribe this audio exactly, in its original language (likely Uzbek). Reply with the transcription only."},
+                    {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode(), "format": "wav"}}]}]})
             d = r.json()
             if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
-            await asyncio.sleep(46)
-    raise HTTPException(502, "AI hozir javob bermayapti")
+            await log("STT javobi: " + str(d)[:150])
+        except Exception as e:
+            await log("STT xato: %s" % type(e).__name__)
+    raise HTTPException(503, "Ovozni matnga o'girib bo'lmadi. Render Environment ga STT_URL va STT_KEY qo'shing (Groq/OpenAI mos xizmat).")
 
 
 async def think(u, text, system=None):
@@ -138,6 +187,23 @@ async def paid(m: Message):
     uid = m.from_user.id; user({"id": uid, "first_name": m.from_user.first_name})
     q("UPDATE users SET pro_until=MAX(pro_until,?)+? WHERE id=?", (time.time(), 30 * 86400, uid))
     await log("PRO to'lov: %s" % uid); await m.answer("✅ PRO 30 kunga yoqildi!")
+
+
+@dp.message(F.voice)
+async def voice(m: Message):
+    u = {"id": m.from_user.id, "first_name": m.from_user.first_name}
+    try:
+        f = await bot.get_file(m.voice.file_id)
+        text = await stt((await bot.download_file(f.file_path)).read())
+        await m.answer("🎙 " + text)
+        ans = await think(u, text)
+        await m.answer(ans)
+        try: await m.answer_voice(BufferedInputFile(await speak(ans), "jarvis.mp3"))
+        except Exception: pass
+    except HTTPException as e:
+        await m.answer(str(e.detail))
+    except Exception as e:
+        await m.answer("Ovoz xatosi: %s" % type(e).__name__)
 
 
 @dp.message(F.text)
@@ -216,11 +282,16 @@ async def api_chat(b: Chat, u=Depends(auth)):
 
 @app.post("/api/tts")
 async def tts(b: Say, u=Depends(auth)):
-    import edge_tts
-    p = tempfile.mktemp(suffix=".mp3")
-    await edge_tts.Communicate(b.text[:1200], VOICE).save(p)
-    data = open(p, "rb").read(); os.remove(p)
-    return Response(data, media_type="audio/mpeg")
+    return Response(await speak(b.text), media_type="audio/mpeg")
+
+
+@app.post("/api/stt")
+async def api_stt(r: Request, u=Depends(auth)):
+    data = await r.body()
+    if not 500 < len(data) < 8000000: raise HTTPException(400, "Audio yo'q yoki juda katta")
+    t = await stt(data)
+    await log("Ovoz: " + t[:40])
+    return {"text": t}
 
 
 @app.post("/api/remind")
