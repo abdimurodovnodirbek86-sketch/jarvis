@@ -77,7 +77,10 @@ async def llm(messages):
                 r = await c.post(LLM_BASE + "/chat/completions",
                                  headers={"Authorization": "Bearer " + key},
                                  json={"model": model, "messages": messages})
-                return r.json()["choices"][0]["message"]["content"].strip()
+                try: d = r.json()
+                except ValueError: d = {}
+                if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
+                await log("AI %s [%s]: %s" % (r.status_code, model, r.text[:150].replace("\n", " ")))
             except Exception as e:
                 await log("AI xizmati xato (kalit/model nomini tekshiring), bepul zaxiraga o'tildi: %s" % type(e).__name__)
         async with LLM_LOCK:  # kalitsiz bepul zaxira (1 javob / 45 soniya limiti bor)
@@ -121,9 +124,14 @@ async def stt(data):
     async with httpx.AsyncClient(timeout=90) as c:
         try:
             if STT_URL:
-                r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY},
-                                 data={"model": STT_MODEL, "language": "uz"}, files={"file": ("a.wav", wav, "audio/wav")})
-                return r.json()["text"].strip()
+                if "huggingface" in STT_URL:  # HF: xom audio baytlari
+                    r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY, "Content-Type": "audio/wav"}, content=wav)
+                else:  # Groq / OpenAI: multipart
+                    r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY},
+                                     data={"model": STT_MODEL, "language": "uz"}, files={"file": ("a.wav", wav, "audio/wav")})
+                d = r.json()
+                if "text" in d: return d["text"].strip()
+                await log("STT %s: %s" % (r.status_code, str(d)[:150]))
             r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai-audio", "messages": [{
                 "role": "user", "content": [
                     {"type": "text", "text": "Transcribe this audio exactly, in its original language (likely Uzbek). Reply with the transcription only."},
@@ -133,7 +141,7 @@ async def stt(data):
             await log("STT javobi: " + str(d)[:150])
         except Exception as e:
             await log("STT xato: %s" % type(e).__name__)
-    raise HTTPException(503, "Ovozni matnga o'girib bo'lmadi. Render Environment ga STT_URL va STT_KEY qo'shing (Groq/OpenAI mos xizmat).")
+    raise HTTPException(503, "Ovozni matnga o'girib bo'lmadi. Render Environment ga STT_URL va STT_KEY qo'shing (Hugging Face yoki Groq/OpenAI).")
 
 
 async def think(u, text, system=None):
