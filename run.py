@@ -109,10 +109,11 @@ async def speak(text):
     raise HTTPException(503, "Ovoz sintezi ishlamadi")
 
 
-def to_wav(data):
+def to_wav(data, mp3=False):
     import imageio_ffmpeg
+    fmt = ["-c:a", "libmp3lame", "-b:a", "24k", "-f", "mp3"] if mp3 else ["-f", "wav"]  # mp3 ~10x kichik
     p = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", "pipe:0",
-                        "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"],
+                        "-ac", "1", "-ar", "16000"] + fmt + ["pipe:1"],
                        input=data, capture_output=True, timeout=60)
     if p.returncode or not p.stdout: raise RuntimeError("audio o'girilmadi")
     return p.stdout
@@ -134,13 +135,19 @@ async def stt(data):
                 d = r.json()
                 if "text" in d: return d["text"].strip()
                 err = "STT %s: %s" % (r.status_code, str(d)[:150]); await log(err)
-            r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai-audio", "messages": [{
+            # chat-audio usuli: kalitsiz Pollinations yoki STT_CHAT_URL/KEY/MODEL (masalan Gemini OpenAI-mos manzil)
+            mp3 = await asyncio.to_thread(to_wav, data, True)
+            ck = E("STT_CHAT_KEY", "")
+            r = await c.post(E("STT_CHAT_URL", "https://text.pollinations.ai/openai"),
+                             headers={"Authorization": "Bearer " + ck} if ck else {},
+                             json={"model": E("STT_CHAT_MODEL", "openai-audio"), "messages": [{
                 "role": "user", "content": [
                     {"type": "text", "text": "Transcribe this audio exactly, in its original language (likely Uzbek). Reply with the transcription only."},
-                    {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode(), "format": "wav"}}]}]})
-            d = r.json()
-            if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
-            await log("STT javobi: " + str(d)[:150])
+                    {"type": "input_audio", "input_audio": {"data": base64.b64encode(mp3).decode(), "format": "mp3"}}]}]})
+            try: d = r.json()
+            except ValueError: d = {"raw": r.text[:120]}
+            if isinstance(d, dict) and d.get("choices"): return d["choices"][0]["message"]["content"].strip()
+            e2 = "AI-STT %s: %s" % (r.status_code, str(d)[:140]); err = (err + " | " + e2) if err else e2; await log(e2)
         except Exception as e:
             err = err or "STT xato: %s %s" % (type(e).__name__, str(e)[:80]); await log(err)
     raise HTTPException(503, "Ovoz o'girilmadi. " + err)
