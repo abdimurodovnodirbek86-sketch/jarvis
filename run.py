@@ -25,10 +25,7 @@ WEBAPP_URL = E("WEBAPP_URL", "") or E("RENDER_EXTERNAL_URL", "")  # Render URL n
 PORT = int(E("PORT", "8000"))
 HOOK = hashlib.sha256(TOKEN.encode()).hexdigest()[:40]
 VOICE, PRICE = E("TTS_VOICE", "uz-UZ-SardorNeural"), int(E("STARS_PRICE", "150"))
-# STT: asosiy yo'l bepul Google (kalitsiz). STT_URL faqat Groq/OpenAI kabi multipart xizmat uchun (ixtiyoriy).
 STT_URL, STT_KEY, STT_MODEL = E("STT_URL", ""), E("STT_KEY", ""), E("STT_MODEL", "whisper-large-v3")
-STT_LANG = E("STT_LANG", "uz-UZ")
-GKEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
 FREE, IOT = int(E("FREE_CREDITS", "20")), json.loads(E("IOT_WEBHOOKS", "{}") or "{}")
 MODELS = ["openrouter/auto", "anthropic/claude-sonnet-4.5", "openai/gpt-4o-mini",
           "google/gemini-2.0-flash-001", "meta-llama/llama-3.3-70b-instruct:free"]
@@ -67,7 +64,6 @@ logs, clients, LLM_LOCK = deque(maxlen=60), set(), asyncio.Lock()
 async def log(msg):
     line = time.strftime("%H:%M:%S ") + msg
     logs.append(line)
-    print(line, flush=True)  # Render Logs'da ham ko'rinadi
     for ws in list(clients):
         try: await ws.send_text(line)
         except Exception: clients.discard(ws)
@@ -89,12 +85,9 @@ async def llm(messages):
                 await log("AI xizmati xato (kalit/model nomini tekshiring), bepul zaxiraga o'tildi: %s" % type(e).__name__)
         async with LLM_LOCK:  # kalitsiz bepul zaxira (1 javob / 45 soniya limiti bor)
             for _ in range(3):
-                try:
-                    r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai", "messages": messages})
-                    d = r.json()
-                    if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
-                except Exception as e:
-                    await log("Zaxira AI xato: %s" % type(e).__name__)
+                r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai", "messages": messages})
+                d = r.json()
+                if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
                 await asyncio.sleep(46)
     raise HTTPException(502, "AI hozir javob bermayapti")
 
@@ -116,66 +109,41 @@ async def speak(text):
     raise HTTPException(503, "Ovoz sintezi ishlamadi")
 
 
-def ffmpeg(data, fmt):
+def to_wav(data):
     import imageio_ffmpeg
     p = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", "pipe:0",
-                        "-ac", "1", "-ar", "16000", "-f", fmt, "pipe:1"],
+                        "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1"],
                        input=data, capture_output=True, timeout=60)
     if p.returncode or not p.stdout: raise RuntimeError("audio o'girilmadi")
     return p.stdout
 
 
-def to_wav(data): return ffmpeg(data, "wav")
-def to_pcm(data): return ffmpeg(data, "s16le")
-
-
 async def stt(data):
-    """Ovoz -> matn. 1) Google (bepul, kalitsiz), 2) STT_URL (Groq/OpenAI, ixtiyoriy), 3) Pollinations zaxira."""
-    try:
-        pcm = await asyncio.to_thread(to_pcm, data)
-    except Exception as e:
-        await log("Audio o'girishda xato: %s" % type(e).__name__)
-        raise HTTPException(400, "Audio formati tushunarsiz. Qayta yozib ko'ring.")
+    """Ovoz -> matn. STT_URL berilsa (Groq/OpenAI/...) o'sha, bo'lmasa Pollinations (kalitsiz)."""
+    try: wav = await asyncio.to_thread(to_wav, data)
+    except Exception as e: raise HTTPException(500, "Audio o'girilmadi (ffmpeg): %s %s" % (type(e).__name__, str(e)[:100]))
+    err = "" if STT_URL else "Render Environment da STT_URL / STT_KEY yo'q."
     async with httpx.AsyncClient(timeout=90) as c:
-        # 1) Google
         try:
-            r = await c.post("https://www.google.com/speech-api/v2/recognize",
-                             params={"client": "chromium", "lang": STT_LANG, "key": GKEY},
-                             headers={"Content-Type": "audio/l16; rate=16000"}, content=pcm)
-            for ln in r.text.splitlines():
-                try: d = json.loads(ln)
-                except ValueError: continue
-                for res in d.get("result", []):
-                    alt = res.get("alternative") or [{}]
-                    if alt[0].get("transcript"): return alt[0]["transcript"].strip()
-            await log("Google STT %s: %s" % (r.status_code, r.text[:100].replace("\n", " ")))
-        except Exception as e:
-            await log("Google STT xato: %s" % type(e).__name__)
-        # 2) Groq / OpenAI (multipart). Hugging Face endi pullik, shuning uchun o'tkazib yuboriladi.
-        if STT_URL and "huggingface" not in STT_URL:
-            try:
-                wav = await asyncio.to_thread(to_wav, data)
-                r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY},
-                                 data={"model": STT_MODEL, "language": STT_LANG[:2]},
-                                 files={"file": ("a.wav", wav, "audio/wav")})
+            if STT_URL:
+                if "huggingface" in STT_URL:  # HF: xom audio baytlari
+                    r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY, "Content-Type": "audio/wav"}, content=wav)
+                else:  # Groq / OpenAI: multipart
+                    r = await c.post(STT_URL, headers={"Authorization": "Bearer " + STT_KEY},
+                                     data={"model": STT_MODEL, "language": "uz"}, files={"file": ("a.wav", wav, "audio/wav")})
                 d = r.json()
                 if "text" in d: return d["text"].strip()
-                await log("STT %s: %s" % (r.status_code, str(d)[:120]))
-            except Exception as e:
-                await log("STT_URL xato: %s" % type(e).__name__)
-        # 3) Pollinations
-        try:
-            wav = await asyncio.to_thread(to_wav, data)
+                err = "STT %s: %s" % (r.status_code, str(d)[:150]); await log(err)
             r = await c.post("https://text.pollinations.ai/openai", json={"model": "openai-audio", "messages": [{
                 "role": "user", "content": [
                     {"type": "text", "text": "Transcribe this audio exactly, in its original language (likely Uzbek). Reply with the transcription only."},
                     {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode(), "format": "wav"}}]}]})
             d = r.json()
             if d.get("choices"): return d["choices"][0]["message"]["content"].strip()
-            await log("Pollinations STT: " + str(d)[:100])
+            await log("STT javobi: " + str(d)[:150])
         except Exception as e:
-            await log("Pollinations STT xato: %s" % type(e).__name__)
-    raise HTTPException(503, "Ovozni matnga o'girib bo'lmadi. Aniqroq va balandroq gapirib qayta urinib ko'ring.")
+            err = err or "STT xato: %s %s" % (type(e).__name__, str(e)[:80]); await log(err)
+    raise HTTPException(503, "Ovoz o'girilmadi. " + err)
 
 
 async def think(u, text, system=None):
@@ -270,15 +238,12 @@ async def reminders():
 @asynccontextmanager
 async def lifespan(app):
     tasks = [asyncio.create_task(reminders())]
-    try:
-        if bot and WEBAPP_URL.startswith("https"):  # webhook: Telegram xabari uxlayotgan serverni uyg'otadi
-            await bot.set_webhook(WEBAPP_URL.rstrip("/") + "/tg/" + HOOK, secret_token=HOOK)
-            await log("Webhook rejimi")
-        elif bot:
-            await bot.delete_webhook()
-            tasks.append(asyncio.create_task(dp.start_polling(bot)))
-    except Exception as e:  # webhook xatosi serverni to'xtatib qo'ymasin
-        await log("Bot ulanishida xato: %s" % type(e).__name__)
+    if bot and WEBAPP_URL.startswith("https"):  # webhook: Telegram xabari uxlayotgan serverni uyg'otadi
+        await bot.set_webhook(WEBAPP_URL.rstrip("/") + "/tg/" + HOOK, secret_token=HOOK)
+        await log("Webhook rejimi")
+    elif bot:
+        await bot.delete_webhook()
+        tasks.append(asyncio.create_task(dp.start_polling(bot)))
     yield
     for t in tasks: t.cancel()
 
