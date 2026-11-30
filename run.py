@@ -109,11 +109,11 @@ async def speak(text):
     raise HTTPException(503, "Ovoz sintezi ishlamadi")
 
 
-def to_wav(data, mp3=False):
+def to_wav(data, mp3=False, br="24k", sr="16000", t=None):
     import imageio_ffmpeg
-    fmt = ["-c:a", "libmp3lame", "-b:a", "24k", "-f", "mp3"] if mp3 else ["-f", "wav"]  # mp3 ~10x kichik
-    p = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", "pipe:0",
-                        "-ac", "1", "-ar", "16000"] + fmt + ["pipe:1"],
+    fmt = ["-c:a", "libmp3lame", "-b:a", br, "-f", "mp3"] if mp3 else ["-f", "wav"]  # mp3 ~10x kichik
+    p = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error"] + (["-t", str(t)] if t else []) +
+                       ["-i", "pipe:0", "-ac", "1", "-ar", sr] + fmt + ["pipe:1"],
                        input=data, capture_output=True, timeout=60)
     if p.returncode or not p.stdout: raise RuntimeError("audio o'girilmadi")
     return p.stdout
@@ -136,7 +136,11 @@ async def stt(data):
                 if "text" in d: return d["text"].strip()
                 err = "STT %s: %s" % (r.status_code, str(d)[:150]); await log(err)
             # chat-audio usuli: kalitsiz Pollinations yoki STT_CHAT_URL/KEY/MODEL (masalan Gemini OpenAI-mos manzil)
-            mp3 = await asyncio.to_thread(to_wav, data, True)
+            custom = bool(E("STT_CHAT_URL"))  # Gemini kabi xizmatda hajm cheklovi yo'q; Pollinations ~14000 belgi
+            for br, sr, tt in ([("24k", "16000", None)] if custom else
+                               [("16k", "16000", None), ("8k", "16000", None), ("8k", "8000", None), ("8k", "8000", 9)]):
+                mp3 = await asyncio.to_thread(to_wav, data, True, br, sr, tt)
+                if custom or len(mp3) * 4 // 3 < 13300: break
             ck = E("STT_CHAT_KEY", "")
             r = await c.post(E("STT_CHAT_URL", "https://text.pollinations.ai/openai"),
                              headers={"Authorization": "Bearer " + ck} if ck else {},
