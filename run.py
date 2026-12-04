@@ -5,8 +5,8 @@ from urllib.parse import parse_qsl, quote
 
 import httpx, uvicorn
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart
-from aiogram.types import (BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice,
+from aiogram.filters import Command, CommandStart
+from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LabeledPrice,
                            Message, PreCheckoutQuery, Update, WebAppInfo)
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
@@ -212,6 +212,206 @@ async def paid(m: Message):
     await log("PRO to'lov: %s" % uid); await m.answer("✅ PRO 30 kunga yoqildi!")
 
 
+# ---------------------------------------------------------------- Profil stilisti (mavsum / bayram / sevgi)
+TZH = int(E("TZ_HOURS", "5"))
+PENDING = {}
+THEMES = {
+    "yangi_yil": ("🎄 Yangi yil", "Yangi yil, yangi orzular va quvonch", "festive new year night, glowing christmas tree, golden lights, falling snow, neon cyan accents, centered digital art"),
+    "qish": ("❄️ Qish", "qishning sokin kayfiyati, issiq choy va qor", "cozy winter night, snowflakes, warm lit window, cyan and gold glow, centered illustration"),
+    "bahor": ("🌸 Bahor", "bahor, gullar va yangi boshlanishlar", "spring blossoms, soft sunrise, pastel pink and green, centered illustration"),
+    "navroz": ("🌷 Navro'z", "Navro'z bayrami, sumalak va bahor quvonchi", "navruz spring festival, tulips, sumalak pot, uzbek ornament, golden and turquoise, centered illustration"),
+    "yoz": ("☀️ Yoz", "yoz, quyosh va dengiz kayfiyati", "summer sunset beach, warm orange and cyan, centered illustration"),
+    "kuz": ("🍂 Kuz", "kuz, sariq barglar va sokinlik", "autumn golden leaves, misty morning, amber tones, centered illustration"),
+    "sevgi": ("💞 Sevgi", "romantik, sevgi va mehr", "romantic glowing hearts, soft pink and gold neon, bokeh lights, centered illustration"),
+    "hayit": ("🌙 Hayit", "Hayit bayrami muborak, mehr va ezgulik", "eid celebration, crescent moon, lanterns, gold and teal, uzbek patterns, centered illustration"),
+    "ramazon": ("🕌 Ramazon", "Ramazon oyi, sabr va ibodat", "ramadan night, crescent moon and mosque silhouette, lanterns, gold and deep blue, centered"),
+    "mustaqillik": ("🇺🇿 Mustaqillik", "Mustaqillik kuni, vatan va g'urur", "uzbekistan independence day, blue white green colors, registan, fireworks, centered"),
+    "ayollar": ("🌷 8-mart", "8-mart, ayollar bayrami va mehr", "womens day flowers, tulips and mimosa, pastel colors, centered illustration"),
+    "oqituvchi": ("📚 O'qituvchilar kuni", "ustozlarga hurmat va minnatdorchilik", "teachers day, books, apple and flowers, warm colors, centered illustration"),
+    "konstitutsiya": ("📜 Konstitutsiya kuni", "Konstitutsiya kuni, huquq va adolat", "constitution day, scales of justice, uzbek blue and gold, centered"),
+}
+
+
+def auto_theme():
+    t = time.gmtime(time.time() + TZH * 3600); m, d = t.tm_mon, t.tm_mday
+    fixed = {(2, 14): "sevgi", (3, 8): "ayollar", (3, 21): "navroz", (9, 1): "mustaqillik", (10, 1): "oqituvchi", (12, 8): "konstitutsiya"}
+    if (m, d) in fixed: return fixed[(m, d)]
+    if (m == 12 and d >= 20) or (m == 1 and d <= 7): return "yangi_yil"
+    return "qish" if m in (12, 1, 2) else "bahor" if m in (3, 4, 5) else "yoz" if m in (6, 7, 8) else "kuz"
+
+
+PARTNER = int(E("PARTNER_ID", "0") or 0)
+
+
+def auto_enabled():
+    return bool(E("TG_SESSION") and E("TG_API_ID") and E("TG_API_HASH"))
+
+
+async def make_bio(th):
+    try:
+        txt = await llm([{"role": "system", "content": "Telegram profil bio yozuvchisan. Faqat bitta qisqa o'zbekcha (lotin) bio yoz: 60 belgidan oshmasin, 1-2 emoji, qo'shtirnoqsiz, boshqa hech narsa yozma."},
+                         {"role": "user", "content": "Mavzu: " + THEMES[th][1]}])
+        txt = txt.strip().strip('"«»')[:70]
+        if txt: return txt
+    except Exception: pass
+    return THEMES[th][0]
+
+
+async def make_image(th):
+    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as c:
+        r = await c.get("https://image.pollinations.ai/prompt/" + quote(THEMES[th][2]),
+                        params={"width": 768, "height": 768, "nologo": "true", "seed": int(time.time()) % 10000})
+        if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"): return r.content
+    raise HTTPException(503, "Rasm yaratilmadi (Pollinations band)")
+
+
+async def apply_profile(bio, img, ses="TG_SESSION"):
+    """Shaxsiy akkauntni o'zgartiradi (Telethon, TG_SESSION kerak). Bot API buni qila olmaydi."""
+    from telethon import TelegramClient, functions
+    from telethon.sessions import StringSession
+    c = TelegramClient(StringSession(E(ses)), int(E("TG_API_ID")), E("TG_API_HASH"))
+    await c.connect()
+    try:
+        if not await c.is_user_authorized(): raise HTTPException(401, "TG_SESSION eskirgan, qayta oling")
+        await c(functions.account.UpdateProfileRequest(about=bio[:70]))
+        await c(functions.photos.UploadProfilePhotoRequest(file=await c.upload_file(img, file_name="profil.jpg")))
+    finally:
+        await c.disconnect()
+
+
+@dp.message(Command("mavzu"))
+async def theme_cmd(m: Message):
+    if m.from_user.id != OWNER: return
+    p = (m.text or "").split(None, 1)
+    arg = p[1].strip().lower() if len(p) > 1 else ""
+    if not arg:
+        return await m.answer("Mavzular: " + ", ".join(THEMES) + "\nHozirgi mavsum/bayram: %s\n\n/mavzu avto yoki /mavzu sevgi kabi yozing. Bot bio va rasm tayyorlab beradi." % auto_theme())
+    th = auto_theme() if arg == "avto" else arg
+    if th not in THEMES: return await m.answer("Bunday mavzu yo'q. /mavzu")
+    await m.answer("⏳ %s uchun bio va rasm tayyorlanyapti..." % THEMES[th][0])
+    try:
+        bio = await make_bio(th); img = await make_image(th)
+    except Exception as e:
+        return await m.answer("Xato: %s" % getattr(e, "detail", type(e).__name__))
+    PENDING[OWNER] = (th, bio, img)
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Akkauntga qo'llash", callback_data="applyprof")]]) if auto_enabled() else None
+    tip = "" if kb else "\n\nQo'lda: rasmni saqlang, Telegram → Profil → rasmni almashtiring; bio'ni nusxa olib joylang."
+    await m.answer_photo(BufferedInputFile(img, "profil.jpg"), caption="%s\nBio: %s%s" % (THEMES[th][0], bio, tip), reply_markup=kb)
+
+
+@dp.callback_query(F.data == "applyprof")
+async def apply_cb(c: CallbackQuery):
+    if c.from_user.id != OWNER or OWNER not in PENDING: return await c.answer("Avval /mavzu yuboring", show_alert=True)
+    th, bio, img = PENDING[OWNER]
+    await c.answer("Qo'llanmoqda...")
+    try:
+        await apply_profile(bio, img)
+        q("INSERT OR REPLACE INTO kv VALUES('last_theme',?)", (th,))
+        await c.message.answer("✅ Profil yangilandi: %s" % THEMES[th][0])
+    except Exception as e:
+        await c.message.answer("Xato: %s" % getattr(e, "detail", "%s %s" % (type(e).__name__, str(e)[:100])))
+
+
+def crop_half(data, right):
+    import imageio_ffmpeg
+    vf = "crop=iw/2:ih:%s:0" % ("iw/2" if right else "0")
+    p = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-i", "pipe:0", "-vf", vf,
+                        "-frames:v", "1", "-f", "image2", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"],
+                       input=data, capture_output=True, timeout=60)
+    if p.returncode or not p.stdout: raise RuntimeError("rasm kesilmadi")
+    return p.stdout
+
+
+async def make_pair(th):
+    """Bitta keng rasm yaratib, chap va o'ng yarmini kesadi: yonma-yon qo'yilsa to'liq rasm bo'ladi."""
+    async with httpx.AsyncClient(timeout=150, follow_redirects=True) as c:
+        r = await c.get("https://image.pollinations.ai/prompt/" + quote(THEMES[th][2] + ", wide panoramic couple avatar split into two matching halves, left and right halves complement each other, romantic"),
+                        params={"width": 1536, "height": 768, "nologo": "true", "seed": int(time.time()) % 10000})
+        if not (r.status_code == 200 and r.headers.get("content-type", "").startswith("image")):
+            raise HTTPException(503, "Rasm yaratilmadi (Pollinations band)")
+    return [await asyncio.to_thread(crop_half, r.content, False), await asyncio.to_thread(crop_half, r.content, True)]
+
+
+async def make_bios(th):
+    try:
+        t = await llm([{"role": "system", "content": "Sevishganlar uchun bir-birini to'ldiradigan ikkita Telegram bio yoz. Aynan 2 qator: 1-qator bir sherik uchun, 2-qator ikkinchi sherik uchun. Har biri 60 belgidan oshmasin, o'zbekcha (lotin), 1-2 emoji, qo'shtirnoqsiz, raqamsiz, boshqa hech narsa yozma."},
+                       {"role": "user", "content": "Mavzu: " + THEMES[th][1]}])
+        ls = [x.strip().strip('"«»-• ')[:70] for x in t.strip().splitlines() if x.strip()]
+        if len(ls) >= 2: return ls[0], ls[1]
+    except Exception: pass
+    return THEMES[th][0] + " 💞", THEMES[th][0] + " 💞"
+
+
+@dp.message(Command("juftlik"))
+async def pair_cmd(m: Message):
+    if m.from_user.id != OWNER: return
+    p = (m.text or "").split(None, 1)
+    th = p[1].strip().lower() if len(p) > 1 else "sevgi"
+    th = auto_theme() if th == "avto" else th
+    if th not in THEMES: return await m.answer("Bunday mavzu yo'q. /mavzu")
+    await m.answer("⏳ Juft avatar va bio tayyorlanyapti...")
+    try:
+        ia, ib = await make_pair(th); ba, bb = await make_bios(th)
+    except Exception as e:
+        return await m.answer("Xato: %s" % getattr(e, "detail", type(e).__name__))
+    PENDING["pair"] = (th, ba, ia, bb, ib)
+    btn = lambda cd: InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Akkauntga qo'llash", callback_data=cd)]])
+    await m.answer_photo(BufferedInputFile(ia, "a.jpg"), caption="%s | sizniki\nBio: %s" % (THEMES[th][0], ba),
+                         reply_markup=btn("pa") if auto_enabled() else None)
+    cap = "%s | juftingizniki\nBio: %s" % (THEMES[th][0], bb)
+    if PARTNER:
+        try:
+            await bot.send_photo(PARTNER, BufferedInputFile(ib, "b.jpg"), caption=cap, reply_markup=btn("pb") if E("TG_SESSION2") else None)
+        except Exception:
+            await m.answer("Juftingizga yuborib bo'lmadi: u avval botni ochib /start bosishi kerak.")
+    else:
+        await m.answer_photo(BufferedInputFile(ib, "b.jpg"), caption=cap + "\n(PARTNER_ID qo'shsangiz, bot to'g'ridan-to'g'ri unga yuboradi)")
+
+
+@dp.callback_query(F.data.in_({"pa", "pb"}))
+async def pair_cb(c: CallbackQuery):
+    pr = PENDING.get("pair")
+    ok = (c.data == "pa" and c.from_user.id == OWNER) or (c.data == "pb" and PARTNER and c.from_user.id == PARTNER)
+    if not (ok and pr): return await c.answer("Avval /juftlik yuboring", show_alert=True)
+    th, ba, ia, bb, ib = pr
+    bio, img, ses = (ba, ia, "TG_SESSION") if c.data == "pa" else (bb, ib, "TG_SESSION2")
+    await c.answer("Qo'llanmoqda...")
+    try:
+        await apply_profile(bio, img, ses)
+        await c.message.answer("✅ Profil yangilandi: %s" % THEMES[th][0])
+    except Exception as e:
+        await c.message.answer("Xato: %s" % getattr(e, "detail", "%s %s" % (type(e).__name__, str(e)[:100])))
+
+
+async def style_loop():
+    """AUTO_PROFILE=1 bo'lsa: mavsum/bayram o'zgarganda profilni o'zi yangilaydi (kuniga bir urinish)."""
+    while True:
+        await asyncio.sleep(1800)
+        try:
+            if E("AUTO_PROFILE") != "1" or not auto_enabled(): continue
+            th = auto_theme(); last = kv("last_theme")
+            if not last:  # baza tozalangan: faqat eslab qolamiz, rasm to'planib ketmasin
+                q("INSERT OR REPLACE INTO kv VALUES('last_theme',?)", (th,)); continue
+            key = th + time.strftime("%Y%m%d", time.gmtime(time.time() + TZH * 3600))
+            if last == th or kv("try_key") == key or time.gmtime(time.time() + TZH * 3600).tm_hour < 9: continue
+            q("INSERT OR REPLACE INTO kv VALUES('try_key',?)", (key,))
+            if E("COUPLE_AUTO") == "1" and E("TG_SESSION2"):  # ikkalasiniki bir vaqtda, bir-biriga mos
+                ia, ib = await make_pair(th); ba, bb = await make_bios(th)
+                await apply_profile(ba, ia); await apply_profile(bb, ib, "TG_SESSION2")
+                q("INSERT OR REPLACE INTO kv VALUES('last_theme',?)", (th,))
+                for uid, b in ((OWNER, ba), (PARTNER, bb)):
+                    if uid:
+                        try: await bot.send_message(uid, "💞 Juft profil yangilandi: %s\n%s" % (THEMES[th][0], b))
+                        except Exception: pass
+                continue
+            bio = await make_bio(th); img = await make_image(th)
+            await apply_profile(bio, img)
+            q("INSERT OR REPLACE INTO kv VALUES('last_theme',?)", (th,))
+            await bot.send_message(OWNER, "🎨 Profil yangilandi: %s\n%s" % (THEMES[th][0], bio))
+        except Exception as e:
+            await log("Profil xato: %s" % type(e).__name__)
+
+
 @dp.message(F.voice)
 async def voice(m: Message):
     u = {"id": m.from_user.id, "first_name": m.from_user.first_name}
@@ -248,7 +448,7 @@ async def reminders():
 
 @asynccontextmanager
 async def lifespan(app):
-    tasks = [asyncio.create_task(reminders())]
+    tasks = [asyncio.create_task(reminders()), asyncio.create_task(style_loop())]
     if bot and WEBAPP_URL.startswith("https"):  # webhook: Telegram xabari uxlayotgan serverni uyg'otadi
         await bot.set_webhook(WEBAPP_URL.rstrip("/") + "/tg/" + HOOK, secret_token=HOOK)
         await log("Webhook rejimi")
